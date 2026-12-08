@@ -132,9 +132,18 @@ mark unfinished steps done. These updates are checklist data, not tool calls.
 The adapter uses the [documented exec event shape](https://takopi.dev/reference/runners/codex/exec-json-cheatsheet/#todo_list-itemstarted-itemupdated-and-itemcompleted).
 Tests use original synthetic events and the real feed save/load path; they do not
 establish that every model or Codex version emits a checklist on every task.
-The installed CLI 0.174.0 did not expose `update_plan` in an isolated loopback-model
-check, so that check did not establish live checklist output. A supported CLI/model
-run and the Rust regression suite still need verification before release.
+If the CLI has no native plan tool, the builder instructions ask it to use Craft
+Anything's `build_checklist` MCP tool. Builder runs approve only that additional
+tool, which reports checklist progress without executing commands or changing
+files. Other runs and other tool permissions are unchanged. This fallback can
+report the active step as well as pending and completed steps.
+
+Offline checks with official Codex binaries confirmed native `todo_list` events
+on CLI 0.80.0 and `build_checklist` MCP events on CLI 0.174.0. The latter used an
+original checklist-only MCP stand-in with `readOnlyHint: false` and the builder's
+tool-specific approval setting. Both checks used a local scripted model, without
+an account or hosted model. They verify the CLI protocol, not a complete build
+with a real model or the desktop UI.
 
 ## Continuing a Codex session
 

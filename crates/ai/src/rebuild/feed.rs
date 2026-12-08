@@ -287,6 +287,39 @@ mod tests {
         assert_eq!(log.items().iter().filter(|i| matches!(i, FeedItem::Plan(_))).count(), 1);
     }
 
+    /// Original MCP event fixtures cover Codex versions without a native plan tool.
+    #[test]
+    fn codex_mcp_checklists_update_the_same_saved_card() {
+        use crate::cli_agents::{StreamParser, adapter_for};
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "checklist", "Build a clock", TargetRef::None).unwrap();
+        let mut log = FeedLog::open(&ws);
+        let mut parser = StreamParser::new(adapter_for("codex"));
+        for (id, status) in [("first", "in_progress"), ("second", "completed")] {
+            for kind in ["item.started", "item.completed"] {
+                let line = json!({"type": kind, "item": {
+                    "id": id, "type": "mcp_tool_call", "server": "craft-anything", "tool": "build_checklist",
+                    "arguments": {"todos": [
+                        {"content": "Draw the clock", "status": status},
+                        {"content": "Check the hands", "status": "pending"}
+                    ]}, "result": {"content": [{"type": "text", "text": "Updated"}]}, "error": null
+                }})
+                .to_string();
+                for event in parser.line(&line) {
+                    log.record(&RunEvent::Agent(event));
+                }
+            }
+            let plan = visible_plan(log.items()).unwrap();
+            assert_eq!(plan[0].status, if status == "completed" { PlanStatus::Done } else { PlanStatus::Doing });
+            assert_eq!(plan[1].status, PlanStatus::Todo);
+            assert_eq!(log.items().iter().filter(|item| matches!(item, FeedItem::Plan(_))).count(), 1);
+            assert!(!log.items().iter().any(|item| matches!(item, FeedItem::Work { .. })));
+            assert_eq!(log.activity().now(), activity::ActivityNow::default());
+        }
+        log.record(&RunEvent::Finished { ok: true, message: "Stopped here.".into(), paused: false });
+        assert_eq!(visible_plan(FeedLog::open(&ws).items()), visible_plan(log.items()));
+    }
+
     #[test]
     fn malformed_codex_checklists_preserve_the_previous_plan() {
         use crate::cli_agents::{StreamParser, adapter_for};
