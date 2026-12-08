@@ -137,6 +137,9 @@ Anything's `build_checklist` MCP tool. Builder runs approve only that additional
 tool, which reports checklist progress without executing commands or changing
 files. Other runs and other tool permissions are unchanged. This fallback can
 report the active step as well as pending and completed steps.
+The fallback replaces the card only after its matching tool call succeeds. Failed
+or unfinished calls leave the saved checklist unchanged. Both checklist routes
+close the preceding text stream so completion cannot leave its thinking indicator on.
 
 Offline checks with official Codex binaries confirmed native `todo_list` events
 on CLI 0.80.0 and `build_checklist` MCP events on CLI 0.174.0. The latter used an
