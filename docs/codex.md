@@ -118,6 +118,24 @@ Startup tool discovery was verified with Codex CLI 0.166.0, a loopback model and
 Codex received 107 Clean-room-permitted tools, including non-Core tools, while Deep-only tools stayed
 hidden. No real-account build was run.
 
+## Live checklist
+
+When Codex emits native `todo_list` snapshots, they update the build's existing
+checklist card, as Claude Code's checklist already does. Started, updated and completed snapshots
+replace the same list, and the project feed saves it for reopening. An empty list
+clears the steps. A malformed snapshot leaves the last valid list unchanged.
+
+The CLI reports only whether each step is complete. Unfinished steps stay pending;
+the app does not guess which one is active, and ending the checklist item does not
+mark unfinished steps done. These updates are checklist data, not tool calls.
+
+The adapter uses the [documented exec event shape](https://takopi.dev/reference/runners/codex/exec-json-cheatsheet/#todo_list-itemstarted-itemupdated-and-itemcompleted).
+Tests use original synthetic events and the real feed save/load path; they do not
+establish that every model or Codex version emits a checklist on every task.
+The installed CLI 0.174.0 did not expose `update_plan` in an isolated loopback-model
+check, so that check did not establish live checklist output. A supported CLI/model
+run and the Rust regression suite still need verification before release.
+
 ## Continuing a Codex session
 
 The adapter saves Codex's reported thread id and uses `codex exec resume <id>` for

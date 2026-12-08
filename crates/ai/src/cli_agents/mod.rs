@@ -894,6 +894,7 @@ impl StreamParser {
         for e in events {
             match e {
                 AgentEvent::TextDelta { text } => self.did_work |= !text.trim().is_empty(),
+                AgentEvent::PlanUpdated { steps } => self.did_work |= !steps.is_empty(),
                 AgentEvent::ToolStarted { .. } | AgentEvent::ToolFinished { .. } | AgentEvent::ConsentNeeded { .. } => self.did_work = true,
                 AgentEvent::Error { .. } => self.said_error = true,
                 _ => {}

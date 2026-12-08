@@ -26,19 +26,10 @@ pub fn apply(feed: &mut Vec<FeedItem>, e: &RunEvent) {
         // Claude Code's TodoWrite, or our build_checklist (same shape) for API builders.
         RunEvent::Agent(AgentEvent::ToolStarted { tool, input, .. }) if tool == "TodoWrite" || tool == "build_checklist" => {
             if let Some(steps) = plan_from(input) {
-                if feed.iter().any(|i| matches!(i, FeedItem::Plan(_))) && craft_anything_engine::feed::visible_plan(feed).is_none() {
-                    // The person folded the last list (#504): a new list is a new card at the end,
-                    // and the folded one goes.
-                    feed.retain(|i| !matches!(i, FeedItem::Plan(_) | FeedItem::PlanDismissed));
-                    feed.push(FeedItem::Plan(steps));
-                } else {
-                    match feed.iter_mut().find_map(|i| if let FeedItem::Plan(p) = i { Some(p) } else { None }) {
-                        Some(p) => *p = steps,
-                        None => feed.push(FeedItem::Plan(steps)),
-                    }
-                }
+                update_plan(feed, steps);
             }
         }
+        RunEvent::Agent(AgentEvent::PlanUpdated { steps }) => update_plan(feed, steps.clone()),
         RunEvent::Agent(AgentEvent::ToolStarted { tool, .. }) => {
             end_stream(feed);
             match feed.last_mut() {
@@ -100,6 +91,21 @@ pub fn apply(feed: &mut Vec<FeedItem>, e: &RunEvent) {
             } else if !ok && !explained {
                 feed.push(FeedItem::Error { message: message.clone(), remediation: None, log: None });
             }
+        }
+    }
+}
+
+/// Share the existing card and dismissal behavior between checklist tools and native plans.
+fn update_plan(feed: &mut Vec<FeedItem>, steps: Vec<PlanStep>) {
+    if feed.iter().any(|i| matches!(i, FeedItem::Plan(_))) && craft_anything_engine::feed::visible_plan(feed).is_none() {
+        // The person folded the last list (#504): a new list is a new card at the end,
+        // and the folded one goes.
+        feed.retain(|i| !matches!(i, FeedItem::Plan(_) | FeedItem::PlanDismissed));
+        feed.push(FeedItem::Plan(steps));
+    } else {
+        match feed.iter_mut().find_map(|i| if let FeedItem::Plan(p) = i { Some(p) } else { None }) {
+            Some(p) => *p = steps,
+            None => feed.push(FeedItem::Plan(steps)),
         }
     }
 }
@@ -224,6 +230,89 @@ impl FeedLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Original protocol-shaped inputs: checklist snapshots are not tool calls, and the final
+    /// snapshot need not mark every step complete. Exercise the parser through the saved feed.
+    #[test]
+    fn codex_checklists_update_one_card_and_survive_reopening() {
+        use crate::cli_agents::{StreamParser, adapter_for};
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "checklist", "Build a clock", TargetRef::None).unwrap();
+        let mut log = FeedLog::open(&ws);
+        let mut parser = StreamParser::new(adapter_for("codex"));
+        let snapshot = |kind: &str, done: bool| {
+            json!({
+                "type": kind,
+                "item": {"id": "plan-1", "type": "todo_list", "items": [
+                    {"text": "Draw the clock", "completed": done},
+                    {"text": "Check the hands", "completed": false}
+                ]}
+            })
+            .to_string()
+        };
+        for (kind, done) in [("item.started", false), ("item.updated", true), ("item.updated", true), ("item.completed", true)] {
+            let events = parser.line(&snapshot(kind, done));
+            assert!(matches!(events.as_slice(), [AgentEvent::PlanUpdated { .. }]), "{events:?}");
+            for event in events {
+                log.record(&RunEvent::Agent(event));
+            }
+            let plan = visible_plan(log.items()).unwrap();
+            assert_eq!(plan[0].status == PlanStatus::Done, done);
+            assert_eq!(plan[1].status, PlanStatus::Todo, "no active step or completion may be invented");
+            assert_eq!(log.items().iter().filter(|i| matches!(i, FeedItem::Plan(_))).count(), 1);
+            assert!(!log.items().iter().any(|i| matches!(i, FeedItem::Work { .. })));
+            assert_eq!(log.activity().now(), activity::ActivityNow::default(), "a plan cannot leave a tool running");
+        }
+        assert!(parser.did_work, "a checklist is meaningful output, not an empty turn");
+        assert!(parser.tool_names.is_empty(), "no synthetic tool call is registered");
+        let reply = parser.line(r#"{"type":"item.completed","item":{"id":"reply","type":"agent_message","text":"The clock is drawn."}}"#);
+        assert!(matches!(reply.as_slice(), [AgentEvent::TextDelta { text }] if text.contains("clock")));
+        for event in reply {
+            log.record(&RunEvent::Agent(event));
+        }
+        parser.line(r#"{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":8}}"#);
+        assert!(parser.saw_result && parser.usage_reported);
+        assert_eq!((parser.input_tokens, parser.output_tokens), (12, 8));
+        log.record(&RunEvent::Finished { ok: true, message: "Stopped here.".into(), paused: false });
+        let reopened = FeedLog::open(&Workspace::open(&ws.root).unwrap());
+        assert_eq!(visible_plan(reopened.items()), visible_plan(log.items()), "the last snapshot is saved, including unfinished steps");
+
+        // A later turn has a new parser but updates the existing card; an empty list clears it.
+        let mut log = reopened;
+        let mut parser = StreamParser::new(adapter_for("codex"));
+        for event in parser.line(r#"{"type":"item.updated","item":{"id":"plan-2","type":"todo_list","items":[]}}"#) {
+            log.record(&RunEvent::Agent(event));
+        }
+        assert!(visible_plan(log.items()).unwrap().is_empty());
+        assert_eq!(log.items().iter().filter(|i| matches!(i, FeedItem::Plan(_))).count(), 1);
+    }
+
+    #[test]
+    fn malformed_codex_checklists_preserve_the_previous_plan() {
+        use crate::cli_agents::{StreamParser, adapter_for};
+        let mut parser = StreamParser::new(adapter_for("codex"));
+        let mut feed = Vec::new();
+        for event in parser.line(r#"{"type":"item.started","item":{"id":"p","type":"todo_list","items":[{"text":"Keep this step","completed":false}]}}"#) {
+            apply(&mut feed, &RunEvent::Agent(event));
+        }
+        let before = feed.clone();
+        assert!(visible_plan(&before).is_some());
+        for items in [
+            Value::Null,
+            json!("not a list"),
+            json!([null]),
+            json!([{"text": "No completion flag"}]),
+            json!([{"text": 1, "completed": true}]),
+            json!([{"text": "Wrong flag type", "completed": "false"}]),
+            json!([{"text": "Valid first step", "completed": true}, {"completed": false}]),
+        ] {
+            let line = json!({"type": "item.updated", "item": {"id": "p", "type": "todo_list", "items": items}}).to_string();
+            assert!(parser.line(&line).is_empty(), "an invalid snapshot is discarded whole: {line}");
+            assert_eq!(feed, before);
+        }
+        assert!(parser.line(r#"{"type":"item.updated","item":{"type":"todo_list"}}"#).is_empty());
+        assert!(parser.line(r#"{"type":"item.unknown","item":{"type":"todo_list","items":[]}}"#).is_empty());
+    }
 
     #[test]
     fn a_late_ask_keeps_the_saved_reply_without_an_unanswered_copy() {
