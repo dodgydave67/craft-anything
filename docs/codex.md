@@ -138,8 +138,10 @@ tool, which reports checklist progress without executing commands or changing
 files. Other runs and other tool permissions are unchanged. This fallback can
 report the active step as well as pending and completed steps.
 The fallback replaces the card only after its matching tool call succeeds. Failed
-or unfinished calls leave the saved checklist unchanged. Both checklist routes
-close the preceding text stream so completion cannot leave its thinking indicator on.
+or unfinished calls leave the saved checklist unchanged. Native snapshots and
+successful fallback updates close the preceding text stream before updating the
+card. A failed fallback call does not close that stream; its thinking indicator
+can remain until a later event, such as `TurnDone` or `Finished`.
 
 Offline checks with official Codex binaries confirmed native `todo_list` events
 on CLI 0.80.0 and `build_checklist` MCP events on CLI 0.174.0. The latter used an
